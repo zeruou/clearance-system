@@ -1,0 +1,205 @@
+const r = require("express").Router();
+const bcrypt = require("bcrypt");
+const jwt = require("jsonwebtoken");
+const db = require("./db");
+const { auth, role, log } = require("./auth");
+
+const WINDOW_HOURS = 72; // Terms: edit/cancel window (3 days)
+// A request is editable only while no department has acted AND the window is open
+const EDITABLE = `(cr.status='Pending' AND TIMESTAMPDIFF(HOUR,cr.created_at,NOW())<=${WINDOW_HOURS}
+  AND NOT EXISTS (SELECT 1 FROM clearance_items x WHERE x.request_id=cr.id AND x.status<>'Pending'))`;
+
+/* ---------- AUTH ---------- */
+r.post("/auth/register", async (req, res) => {
+  const { full_name, email, password, student_no } = req.body;
+  if (!full_name || !email || !student_no || !password || password.length < 6)
+    return res.status(400).json({ message: "All fields are required. Password needs 6+ characters." });
+  try {
+    const hash = await bcrypt.hash(password, 10);
+    const [x] = await db.execute("INSERT INTO users (full_name,email,password_hash,student_no) VALUES (?,?,?,?)", [full_name, email, hash, student_no]);
+    await log(x.insertId, "REGISTER", email);
+    res.status(201).json({ id: x.insertId });
+  } catch (e) {
+    const dup = e.code === "ER_DUP_ENTRY";
+    res.status(dup ? 409 : 500).json({ message: dup ? "Email or student number is already registered." : "Registration failed." });
+  }
+});
+
+r.post("/auth/login", async (req, res) => {
+  const [rows] = await db.execute("SELECT * FROM users WHERE email=?", [req.body.email || ""]);
+  const u = rows[0];
+  if (!u || !(await bcrypt.compare(req.body.password || "", u.password_hash)))
+    return res.status(401).json({ message: "Invalid email or password." });
+  const user = { id: u.id, role: u.role, department_id: u.department_id, full_name: u.full_name };
+  await log(u.id, "LOGIN", u.email);
+  res.json({ token: jwt.sign(user, process.env.JWT_SECRET, { expiresIn: "8h" }), user });
+});
+
+r.use(auth); // everything below requires login
+
+/* ---------- DEPARTMENTS (admin CRUD) ---------- */
+r.get("/departments", async (req, res) => {
+  const [rows] = await db.execute("SELECT id,name FROM departments ORDER BY name");
+  res.json(rows);
+});
+r.post("/departments", role("admin"), async (req, res) => {
+  const name = String(req.body.name || "").trim();
+  if (!name) return res.status(400).json({ message: "Department name is required." });
+  try {
+    const [x] = await db.execute("INSERT INTO departments (name) VALUES (?)", [name]);
+    await log(req.user.id, "DEPT_ADD", name); res.status(201).json({ id: x.insertId, name });
+  } catch { res.status(409).json({ message: "That department already exists." }); }
+});
+r.put("/departments/:id", role("admin"), async (req, res) => {
+  const name = String(req.body.name || "").trim();
+  if (!name) return res.status(400).json({ message: "Department name is required." });
+  await db.execute("UPDATE departments SET name=? WHERE id=?", [name, req.params.id]);
+  await log(req.user.id, "DEPT_EDIT", `#${req.params.id} -> ${name}`); res.json({ id: +req.params.id, name });
+});
+r.delete("/departments/:id", role("admin"), async (req, res) => {
+  await db.execute("DELETE FROM departments WHERE id=?", [req.params.id]);
+  await log(req.user.id, "DEPT_DELETE", `#${req.params.id}`); res.json({ message: "Deleted." });
+});
+
+/* ---------- CLEARANCE REQUESTS ---------- */
+// List with search + status filter. Students only ever see their own rows.
+r.get("/requests", async (req, res) => {
+  const { search, status, school_year } = req.query;
+  const p = []; let where = "WHERE 1=1";
+  if (req.user.role === "student") { where += " AND cr.student_id=?"; p.push(req.user.id); }
+  if (req.user.role === "officer") { where += " AND cr.id IN (SELECT request_id FROM clearance_items WHERE department_id=?)"; p.push(req.user.department_id); }
+  if (search) { where += " AND (u.full_name LIKE ? OR u.student_no LIKE ? OR cr.purpose LIKE ?)"; p.push(`%${search}%`, `%${search}%`, `%${search}%`); }
+  if (status) { where += " AND cr.status=?"; p.push(status); }
+  if (school_year) { where += " AND cr.school_year=?"; p.push(school_year); }
+  const [rows] = await db.execute(
+    `SELECT cr.id, cr.school_year, cr.semester, cr.purpose, cr.status, cr.created_at,
+            u.full_name, u.student_no, SUM(ci.status='Approved') AS approved, COUNT(ci.id) AS total,
+            ${EDITABLE} AS editable
+     FROM clearance_requests cr
+     JOIN users u ON u.id=cr.student_id
+     JOIN clearance_items ci ON ci.request_id=cr.id
+     ${where} GROUP BY cr.id, u.id ORDER BY cr.id DESC`, p);
+  res.json(rows);
+});
+
+r.get("/requests/:id", async (req, res) => {
+  const [h] = await db.execute("SELECT cr.*, u.full_name, u.student_no FROM clearance_requests cr JOIN users u ON u.id=cr.student_id WHERE cr.id=?", [req.params.id]);
+  if (!h[0]) return res.status(404).json({ message: "Request not found." });
+  if (req.user.role === "student" && h[0].student_id !== req.user.id) return res.status(403).json({ message: "Not your request." });
+  const [items] = await db.execute(
+    `SELECT ci.id, ci.department_id, d.name AS department, ci.status, ci.remarks, ci.reviewed_at, rv.full_name AS reviewed_by
+     FROM clearance_items ci JOIN departments d ON d.id=ci.department_id
+     LEFT JOIN users rv ON rv.id=ci.reviewed_by WHERE ci.request_id=? ORDER BY d.name`, [req.params.id]);
+  res.json({ ...h[0], items });
+});
+
+r.post("/requests", role("student"), async (req, res) => {
+  const { school_year, semester, purpose, agreed } = req.body;
+  if (!agreed) return res.status(400).json({ message: "You must accept the terms and conditions." });
+  if (!school_year || !semester || !String(purpose || "").trim()) return res.status(400).json({ message: "School year, semester and purpose are required." });
+  const [dup] = await db.execute("SELECT id FROM clearance_requests WHERE student_id=? AND school_year=? AND semester=? AND status NOT IN ('Cancelled','Rejected')", [req.user.id, school_year, semester]);
+  if (dup.length) return res.status(409).json({ message: "You already have an active request for that term." });
+  const conn = await db.getConnection();
+  try {
+    await conn.beginTransaction();
+    const [x] = await conn.execute("INSERT INTO clearance_requests (student_id,school_year,semester,purpose) VALUES (?,?,?,?)", [req.user.id, school_year, semester, purpose.trim()]);
+    await conn.execute("INSERT INTO clearance_items (request_id,department_id) SELECT ?, id FROM departments", [x.insertId]);
+    await conn.commit();
+    await log(req.user.id, "REQUEST_SUBMIT", `#${x.insertId} ${school_year} ${semester}`);
+    res.status(201).json({ id: x.insertId });
+  } catch (e) { await conn.rollback(); console.error(e); res.status(500).json({ message: "Unable to submit request." }); }
+  finally { conn.release(); }
+});
+
+async function ownEditable(req) {
+  const [rows] = await db.execute(`SELECT ${EDITABLE} AS ok FROM clearance_requests cr WHERE cr.id=? AND cr.student_id=?`, [req.params.id, req.user.id]);
+  return rows[0] && rows[0].ok;
+}
+const LOCKED = `Changes are only allowed within ${WINDOW_HOURS / 24} days of submitting and before any department reviews the request.`;
+
+r.put("/requests/:id", role("student"), async (req, res) => {
+  if (!(await ownEditable(req))) return res.status(403).json({ message: LOCKED });
+  const purpose = String(req.body.purpose || "").trim();
+  if (!purpose) return res.status(400).json({ message: "Purpose is required." });
+  await db.execute("UPDATE clearance_requests SET purpose=? WHERE id=?", [purpose, req.params.id]);
+  await log(req.user.id, "REQUEST_EDIT", `#${req.params.id}`); res.json({ message: "Updated." });
+});
+
+r.delete("/requests/:id", role("student"), async (req, res) => {
+  if (!(await ownEditable(req))) return res.status(403).json({ message: LOCKED });
+  await db.execute("UPDATE clearance_requests SET status='Cancelled' WHERE id=?", [req.params.id]);
+  await log(req.user.id, "REQUEST_CANCEL", `#${req.params.id}`); res.json({ message: "Request cancelled." });
+});
+
+/* ---------- DIGITAL APPROVAL ---------- */
+r.patch("/items/:id", role("admin", "officer"), async (req, res) => {
+  const { status, remarks } = req.body;
+  if (!["Approved", "Rejected"].includes(status)) return res.status(400).json({ message: "Invalid status." });
+  if (status === "Rejected" && !String(remarks || "").trim()) return res.status(400).json({ message: "Add a remark explaining the rejection." });
+  const [it] = await db.execute("SELECT ci.*, cr.status AS rstatus FROM clearance_items ci JOIN clearance_requests cr ON cr.id=ci.request_id WHERE ci.id=?", [req.params.id]);
+  const item = it[0];
+  if (!item) return res.status(404).json({ message: "Item not found." });
+  if (item.rstatus === "Cancelled") return res.status(409).json({ message: "This request was cancelled." });
+  if (req.user.role === "officer" && item.department_id !== req.user.department_id) return res.status(403).json({ message: "You can only review your own department." });
+  await db.execute("UPDATE clearance_items SET status=?, remarks=?, reviewed_by=?, reviewed_at=NOW() WHERE id=?", [status, remarks || null, req.user.id, req.params.id]);
+  // Re-compute the overall request status from its items
+  await db.execute(
+    `UPDATE clearance_requests cr SET status = (
+       SELECT CASE WHEN SUM(status='Rejected')>0 THEN 'Rejected'
+                   WHEN SUM(status='Approved')=COUNT(*) THEN 'Cleared'
+                   WHEN SUM(status='Approved')>0 THEN 'In Progress' ELSE 'Pending' END
+       FROM clearance_items WHERE request_id=cr.id) WHERE cr.id=?`, [item.request_id]);
+  await log(req.user.id, "ITEM_" + status.toUpperCase(), `request #${item.request_id}, item #${item.id}`);
+  res.json({ message: status });
+});
+
+/* ---------- DASHBOARD ---------- */
+r.get("/dashboard", async (req, res) => {
+  const stu = req.user.role === "student";
+  const [cards] = await db.execute(
+    `SELECT COUNT(*) total, SUM(status='Pending') pending, SUM(status='In Progress') inprogress,
+            SUM(status='Cleared') cleared, SUM(status='Rejected') rejected
+     FROM clearance_requests ${stu ? "WHERE student_id=?" : ""}`, stu ? [req.user.id] : []);
+  const [byDept] = await db.execute(
+    `SELECT d.name, COALESCE(SUM(ci.status='Pending'),0) pending, COALESCE(SUM(ci.status='Approved'),0) approved, COALESCE(SUM(ci.status='Rejected'),0) rejected
+     FROM departments d LEFT JOIN clearance_items ci ON ci.department_id=d.id
+       ${stu ? "AND ci.request_id IN (SELECT id FROM clearance_requests WHERE student_id=?)" : ""}
+     LEFT JOIN clearance_requests cr ON cr.id=ci.request_id AND cr.status<>'Cancelled'
+     GROUP BY d.id ORDER BY d.name`, stu ? [req.user.id] : []);
+  const [recent] = await db.execute(
+    `SELECT cr.id, u.full_name, cr.school_year, cr.semester, cr.status, cr.created_at
+     FROM clearance_requests cr JOIN users u ON u.id=cr.student_id
+     ${stu ? "WHERE cr.student_id=?" : ""} ORDER BY cr.id DESC LIMIT 5`, stu ? [req.user.id] : []);
+  const a = byDept.reduce((s, d) => s + +d.approved, 0), t = byDept.reduce((s, d) => s + +d.approved + +d.pending + +d.rejected, 0);
+  res.json({ cards: cards[0], byDept, recent, progress: t ? Math.round((a / t) * 100) : 0 });
+});
+
+/* ---------- REPORTS (JOINs + aggregates) ---------- */
+r.get("/reports", role("admin", "officer"), async (req, res) => {
+  const sy = req.query.school_year; const p = sy ? [sy] : [];
+  const f = sy ? "AND cr.school_year=?" : "";
+  const [byDept] = await db.execute(
+    `SELECT d.name AS department, COUNT(ci.id) total, SUM(ci.status='Approved') approved, SUM(ci.status='Pending') pending,
+            SUM(ci.status='Rejected') rejected, ROUND(AVG(TIMESTAMPDIFF(HOUR,cr.created_at,ci.reviewed_at)),1) avg_hours
+     FROM departments d
+     LEFT JOIN clearance_items ci ON ci.department_id=d.id
+     LEFT JOIN clearance_requests cr ON cr.id=ci.request_id AND cr.status<>'Cancelled' ${f}
+     GROUP BY d.id ORDER BY d.name`, p);
+  const [students] = await db.execute(
+    `SELECT u.student_no, u.full_name, cr.school_year, cr.semester, cr.status, SUM(ci.status='Approved') approved, COUNT(ci.id) total
+     FROM clearance_requests cr JOIN users u ON u.id=cr.student_id JOIN clearance_items ci ON ci.request_id=cr.id
+     WHERE 1=1 ${f} GROUP BY cr.id, u.id ORDER BY u.full_name`, p);
+  res.json({ byDept, students });
+});
+
+/* ---------- ACTIVITY LOGS (admin) ---------- */
+r.get("/logs", role("admin"), async (req, res) => {
+  const q = req.query.search ? `%${req.query.search}%` : "%";
+  const [rows] = await db.execute(
+    `SELECT l.id, COALESCE(u.full_name,'(deleted user)') AS user_name, l.action, l.details, l.created_at
+     FROM activity_logs l LEFT JOIN users u ON u.id=l.user_id
+     WHERE l.action LIKE ? OR l.details LIKE ? OR u.full_name LIKE ? ORDER BY l.id DESC LIMIT 200`, [q, q, q]);
+  res.json(rows);
+});
+
+module.exports = r;

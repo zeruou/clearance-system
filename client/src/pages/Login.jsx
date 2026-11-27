@@ -1,0 +1,45 @@
+import { useState } from "react";
+import api, { errMsg } from "../services/api";
+import { input } from "../ui";
+
+export default function Login({ onLogin }) {
+  const [mode, setMode] = useState("login");
+  const [f, setF] = useState({ full_name: "", student_no: "", email: "", password: "" });
+  const [msg, setMsg] = useState("");
+  const set = (e) => setF({ ...f, [e.target.name]: e.target.value });
+
+  async function submit(e) {
+    e.preventDefault(); setMsg("");
+    try {
+      if (mode === "register") {
+        await api.post("/auth/register", f);
+        setMode("login"); setMsg("Account created. You can log in now.");
+      } else {
+        const { data } = await api.post("/auth/login", { email: f.email, password: f.password });
+        onLogin(data.user, data.token);
+      }
+    } catch (err) { setMsg(errMsg(err, "Something went wrong.")); }
+  }
+  return (
+    <div className="grid min-h-screen place-items-center bg-[#0d3b3f] p-4">
+      <form onSubmit={submit} className="w-full max-w-md space-y-4 rounded-lg bg-white p-8 shadow-lg">
+        <div className="flex items-center gap-3">
+          <div className="grid h-10 w-10 place-items-center rounded-lg bg-amber-400 text-xl font-bold text-[#0d3b3f]">C</div>
+          <h1 className="text-2xl font-bold text-[#0d3b3f]">ClearPath</h1>
+        </div>
+        <p className="text-slate-600">{mode === "login" ? "Log in to track your clearance." : "Create a student account."}</p>
+        {mode === "register" && <>
+          <input name="full_name" placeholder="Full name" value={f.full_name} onChange={set} className={`w-full ${input}`} />
+          <input name="student_no" placeholder="Student number" value={f.student_no} onChange={set} className={`w-full ${input}`} />
+        </>}
+        <input name="email" type="email" placeholder="Email" value={f.email} onChange={set} className={`w-full ${input}`} required />
+        <input name="password" type="password" placeholder="Password" value={f.password} onChange={set} className={`w-full ${input}`} required />
+        {msg && <p className="text-sm text-red-600">{msg}</p>}
+        <button className="w-full rounded bg-teal-700 p-3 font-semibold text-white hover:bg-teal-800">{mode === "login" ? "Log in" : "Create account"}</button>
+        <button type="button" onClick={() => { setMode(mode === "login" ? "register" : "login"); setMsg(""); }} className="w-full text-sm text-teal-700">
+          {mode === "login" ? "New student? Create an account" : "Already registered? Log in"}
+        </button>
+      </form>
+    </div>
+  );
+}
