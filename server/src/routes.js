@@ -1,4 +1,9 @@
 const r = require("express").Router();
+["get", "post", "put", "patch", "delete"].forEach((m) => {
+  const orig = r[m].bind(r);
+  r[m] = (path, ...fns) => orig(path, ...fns.map((fn) =>
+    fn.constructor.name === "AsyncFunction" ? (req, res, next) => fn(req, res, next).catch(next) : fn));
+});
 const bcrypt = require("bcrypt");
 const jwt = require("jsonwebtoken");
 const db = require("./db");
@@ -19,9 +24,12 @@ r.post("/auth/register", async (req, res) => {
     const [x] = await db.execute("INSERT INTO users (full_name,email,password_hash,student_no) VALUES (?,?,?,?)", [full_name, email, hash, student_no]);
     await log(x.insertId, "REGISTER", email);
     res.status(201).json({ id: x.insertId });
-  } catch (e) {
-    const dup = e.code === "ER_DUP_ENTRY";
-    res.status(dup ? 409 : 500).json({ message: dup ? "Email or student number is already registered." : "Registration failed." });
+    } catch (e) {
+    if (e.code === "ER_DUP_ENTRY") {
+      const sn = String(e.sqlMessage).includes("student_no");
+      return res.status(409).json({ message: sn ? "That student number is already taken." : "That email is already registered." });
+    }
+    res.status(500).json({ message: "Registration failed." });
   }
 });
 
@@ -35,7 +43,62 @@ r.post("/auth/login", async (req, res) => {
   res.json({ token: jwt.sign(user, process.env.JWT_SECRET, { expiresIn: "8h" }), user });
 });
 
+r.get("/auth/check-student", async (req, res) => {
+  const [rows] = await db.execute("SELECT id FROM users WHERE student_no=?", [String(req.query.student_no || "").trim()]);
+  res.json({ taken: rows.length > 0 });
+});
+
 r.use(auth); // everything below requires login
+
+r.get("/filters", async (req, res) => {
+  const [years] = await db.execute("SELECT DISTINCT school_year FROM clearance_requests ORDER BY school_year DESC");
+  const [courses] = await db.execute("SELECT DISTINCT course FROM users WHERE course IS NOT NULL AND course<>'' ORDER BY course");
+  res.json({
+    school_years: years.map((y) => y.school_year),
+    courses: req.user.role === "student" ? [] : courses.map((c) => c.course),
+  });
+});
+
+/* ---------- PROFILE (name and student no. are read-only) ---------- */
+r.get("/profile", async (req, res) => {
+  const [rows] = await db.execute(
+    `SELECT u.full_name, u.email, u.role, u.student_no, u.phone, u.course, u.year_level, d.name AS department
+     FROM users u LEFT JOIN departments d ON d.id=u.department_id WHERE u.id=?`, [req.user.id]);
+  res.json(rows[0]);
+});
+r.put("/profile", async (req, res) => {
+  const { email, phone, course, year_level } = req.body;
+  if (!String(email || "").includes("@")) return res.status(400).json({ message: "Enter a valid email." });
+  try {
+    await db.execute("UPDATE users SET email=?, phone=?, course=?, year_level=? WHERE id=?",
+      [email.trim(), phone || null, course || null, year_level || null, req.user.id]);
+    await log(req.user.id, "PROFILE_EDIT", email.trim());
+    res.json({ message: "Profile updated." });
+  } catch (e) {
+    res.status(e.code === "ER_DUP_ENTRY" ? 409 : 500).json({ message: e.code === "ER_DUP_ENTRY" ? "That email is already used." : "Unable to update profile." });
+  }
+});
+r.put("/profile/password", async (req, res) => {
+  const { current, next } = req.body;
+  if (!next || next.length < 6) return res.status(400).json({ message: "New password needs 6+ characters." });
+  const [rows] = await db.execute("SELECT password_hash FROM users WHERE id=?", [req.user.id]);
+  if (!(await bcrypt.compare(current || "", rows[0].password_hash))) return res.status(400).json({ message: "Current password is wrong." });
+  await db.execute("UPDATE users SET password_hash=? WHERE id=?", [await bcrypt.hash(next, 10), req.user.id]);
+  await log(req.user.id, "PASSWORD_CHANGE", "");
+  res.json({ message: "Password changed." });
+});
+
+/* ---------- OFFICER: items still waiting for their department ---------- */
+r.get("/tasks", role("officer"), async (req, res) => {
+  const [rows] = await db.execute(
+    `SELECT ci.id, cr.id AS request_id, u.full_name, u.student_no, cr.school_year, cr.semester, cr.purpose, cr.created_at
+     FROM clearance_items ci
+     JOIN clearance_requests cr ON cr.id=ci.request_id
+     JOIN users u ON u.id=cr.student_id
+     WHERE ci.department_id=? AND ci.status='Pending' AND cr.status<>'Cancelled'
+     ORDER BY cr.created_at ASC`, [req.user.department_id]);
+  res.json(rows);
+});
 
 /* ---------- DEPARTMENTS (admin CRUD) ---------- */
 r.get("/departments", async (req, res) => {
@@ -64,8 +127,12 @@ r.delete("/departments/:id", role("admin"), async (req, res) => {
 /* ---------- CLEARANCE REQUESTS ---------- */
 // List with search + status filter. Students only ever see their own rows.
 r.get("/requests", async (req, res) => {
-  const { search, status, school_year } = req.query;
+    const { search, status, school_year, semester, course, year_level } = req.query;
   const p = []; let where = "WHERE 1=1";
+  if (semester) { where += " AND cr.semester=?"; p.push(semester); }
+  if (course) { where += " AND u.course=?"; p.push(course); }
+  if (year_level) { where += " AND u.year_level=?"; p.push(year_level); }
+  if (req.user.role === "student") { where += " AND cr.student_id=?"; p.push(req.user.id); } 
   if (req.user.role === "student") { where += " AND cr.student_id=?"; p.push(req.user.id); }
   if (req.user.role === "officer") { where += " AND cr.id IN (SELECT request_id FROM clearance_items WHERE department_id=?)"; p.push(req.user.department_id); }
   if (search) { where += " AND (u.full_name LIKE ? OR u.student_no LIKE ? OR cr.purpose LIKE ?)"; p.push(`%${search}%`, `%${search}%`, `%${search}%`); }
@@ -176,8 +243,12 @@ r.get("/dashboard", async (req, res) => {
 
 /* ---------- REPORTS (JOINs + aggregates) ---------- */
 r.get("/reports", role("admin", "officer"), async (req, res) => {
-  const sy = req.query.school_year; const p = sy ? [sy] : [];
-  const f = sy ? "AND cr.school_year=?" : "";
+    const { school_year, semester, course, year_level } = req.query;
+    const p = []; let f = "";
+      if (school_year) { f += " AND cr.school_year=?"; p.push(school_year); }
+      if (semester) { f += " AND cr.semester=?"; p.push(semester); }
+      if (course) { f += " AND cr.student_id IN (SELECT id FROM users WHERE course=?)"; p.push(course); }
+      if (year_level) { f += " AND cr.student_id IN (SELECT id FROM users WHERE year_level=?)"; p.push(year_level); }
   const [byDept] = await db.execute(
     `SELECT d.name AS department, COUNT(ci.id) total, SUM(ci.status='Approved') approved, SUM(ci.status='Pending') pending,
             SUM(ci.status='Rejected') rejected, ROUND(AVG(TIMESTAMPDIFF(HOUR,cr.created_at,ci.reviewed_at)),1) avg_hours
@@ -195,10 +266,12 @@ r.get("/reports", role("admin", "officer"), async (req, res) => {
 /* ---------- ACTIVITY LOGS (admin) ---------- */
 r.get("/logs", role("admin"), async (req, res) => {
   const q = req.query.search ? `%${req.query.search}%` : "%";
+  const act = req.query.action || "";
   const [rows] = await db.execute(
     `SELECT l.id, COALESCE(u.full_name,'(deleted user)') AS user_name, l.action, l.details, l.created_at
      FROM activity_logs l LEFT JOIN users u ON u.id=l.user_id
-     WHERE l.action LIKE ? OR l.details LIKE ? OR u.full_name LIKE ? ORDER BY l.id DESC LIMIT 200`, [q, q, q]);
+     WHERE (l.action LIKE ? OR l.details LIKE ? OR u.full_name LIKE ?) AND (?='' OR l.action=?)
+     ORDER BY l.id DESC LIMIT 200`, [q, q, q, act, act]);
   res.json(rows);
 });
 

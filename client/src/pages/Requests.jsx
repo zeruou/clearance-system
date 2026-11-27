@@ -1,12 +1,17 @@
 import { useEffect, useState } from "react";
 import api, { errMsg } from "../services/api";
-import { Badge, Bar, Card, Table, fmt, input } from "../ui";
+import { Badge, Bar, Card, Select, Table, fmt, input, SEMESTERS, STATUSES, YEAR_LEVELS } from "../ui";
 
 const empty = { school_year: "2026-2027", semester: "1st Semester", purpose: "", agreed: false };
 
 export default function Requests({ user }) {
   const [rows, setRows] = useState([]);
-  const [filters, setFilters] = useState({ search: "", status: "" });
+  const empty_f = { search: "", status: "", school_year: "", semester: "", course: "", year_level: "" };
+  const [filters, setFilters] = useState(empty_f);
+  const [opts, setOpts] = useState({ school_years: [], courses: [] });
+  useEffect(() => { api.get("/filters").then((r) => setOpts(r.data)); }, []);
+  const setF = (k) => (e) => setFilters({ ...filters, [k]: e.target.value });
+
   const [form, setForm] = useState(empty);
   const [editId, setEditId] = useState(null);
   const [detail, setDetail] = useState(null);
@@ -14,6 +19,16 @@ export default function Requests({ user }) {
   const [msg, setMsg] = useState({ text: "", bad: false });
   const isStudent = user.role === "student";
   const say = (text, bad = false) => setMsg({ text, bad });
+
+  const [tasks, setTasks] = useState([]);
+  const loadTasks = () => user.role === "officer" && api.get("/tasks").then((r) => setTasks(r.data)).catch(console.error);
+  useEffect(() => { loadTasks(); }, []);
+  async function actTask(t, status) {
+    try {
+      await api.patch(`/items/${t.id}`, { status, remarks: remarks[`t${t.id}`] || "" });
+      say(`Request #${t.request_id} ${status.toLowerCase()}.`); loadTasks(); load();
+    } catch (err) { say(errMsg(err, "Unable to review."), true); }
+  }
 
   const load = () => api.get("/requests", { params: filters }).then((r) => setRows(r.data)).catch(console.error);
   useEffect(() => { load(); }, [filters]);
@@ -35,7 +50,7 @@ export default function Requests({ user }) {
   async function review(item, status) {
     try {
       await api.patch(`/items/${item.id}`, { status, remarks: remarks[item.id] || "" });
-      say(`${item.department} ${status.toLowerCase()}.`); open(detail.id); load();
+      say(`${item.department} ${status.toLowerCase()}.`); open(detail.id); loadTasks(); load();
     } catch (err) { say(errMsg(err, "Unable to review."), true); }
   }
   const canReview = (item) => user.role === "admin" || item.department_id === user.department_id;
@@ -83,7 +98,28 @@ export default function Requests({ user }) {
     <div className="space-y-6">
       <h1 className="text-2xl font-bold">{isStudent ? "My Clearance" : "Clearance Requests"}</h1>
       {msg.text && <p className={msg.bad ? "text-red-600" : "text-emerald-700"}>{msg.text}</p>}
-
+      {user.role === "officer" && (
+        <Card title={`Pending tasks for your department (${tasks.length})`} className="!border-amber-300">
+          {tasks.length === 0 ? (
+            <p className="text-emerald-700">You have no pending tasks. You're all caught up!</p>
+          ) : (
+            <Table head={["Request", "Student", "Term", "Purpose", "Submitted", "Action"]}>
+              {tasks.map((t) => (
+                <tr key={t.id} className="border-t">
+                  <td className="p-3">#{t.request_id}</td>
+                  <td className="p-3">{t.full_name}<br /><span className="text-xs text-slate-500">{t.student_no}</span></td>
+                  <td className="p-3">{t.school_year} · {t.semester}</td>
+                  <td className="p-3">{t.purpose}</td>
+                  <td className="p-3">{fmt(t.created_at)}</td>
+                  <td className="p-3"><div className="flex flex-wrap gap-2">
+                    <input placeholder="Remarks" value={remarks[`t${t.id}`] || ""}
+                      onChange={(e) => setRemarks({ ...remarks, [`t${t.id}`]: e.target.value })} className={`w-36 ${input}`} />
+                    <button onClick={() => actTask(t, "Approved")} className="rounded bg-emerald-600 px-3 py-1.5 text-white">Approve</button>
+                    <button onClick={() => actTask(t, "Rejected")} className="rounded bg-red-500 px-3 py-1.5 text-white">Reject</button>
+                  </div></td>
+                </tr>))}
+            </Table>)}
+        </Card>)}
       {isStudent && (
         <Card title={editId ? "Edit request purpose" : "Submit a clearance request"}>
           <form onSubmit={save} className="grid gap-4 md:grid-cols-2">
@@ -102,11 +138,16 @@ export default function Requests({ user }) {
         </Card>)}
 
       <Card>
-        <div className="mb-4 flex flex-wrap gap-3">
-          <input placeholder="Search name, student no. or purpose" value={filters.search} onChange={(e) => setFilters({ ...filters, search: e.target.value })} className={`min-w-64 flex-1 ${input}`} />
-          <select value={filters.status} onChange={(e) => setFilters({ ...filters, status: e.target.value })} className={input}>
-            <option value="">All statuses</option>
-            {["Pending", "In Progress", "Cleared", "Rejected", "Cancelled"].map((s) => <option key={s}>{s}</option>)}</select>
+          <div className="mb-4 flex flex-wrap gap-3">
+          <input placeholder="Search name, student no. or purpose" value={filters.search} onChange={setF("search")} className={`min-w-64 flex-1 ${input}`} />
+          <Select value={filters.school_year} onChange={setF("school_year")} all="All school years" options={opts.school_years} />
+          <Select value={filters.semester} onChange={setF("semester")} all="All semesters" options={SEMESTERS} />
+          <Select value={filters.status} onChange={setF("status")} all="All statuses" options={STATUSES} />
+          {!isStudent && <>
+            <Select value={filters.course} onChange={setF("course")} all="All courses" options={opts.courses} />
+            <Select value={filters.year_level} onChange={setF("year_level")} all="All year levels" options={YEAR_LEVELS} />
+          </>}
+          <button onClick={() => setFilters(empty_f)} className="rounded bg-slate-200 px-4 text-sm hover:bg-slate-300">Clear</button>
         </div>
         <Table head={["ID", "Student", "Term", "Purpose", "Progress", "Status", "Actions"]}>
           {rows.map((r) => (

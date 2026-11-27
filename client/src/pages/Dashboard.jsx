@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import api from "../services/api";
-import { Badge, Bar, Card, Table, fmt } from "../ui";
+import { Badge, Bar, BarChart, Card, Donut, Table, fmt } from "../ui";
+
+const n = (v) => Number(v) || 0;
 
 export default function Dashboard({ user }) {
   const [d, setD] = useState(null);
@@ -9,33 +11,26 @@ export default function Dashboard({ user }) {
   const c = d.cards;
   const cards = [["Total requests", c.total, "border-slate-400"], ["Pending", c.pending, "border-amber-400"],
     ["In progress", c.inprogress, "border-sky-500"], ["Cleared", c.cleared, "border-emerald-500"], ["Rejected", c.rejected, "border-red-500"]];
-  const max = Math.max(1, ...d.byDept.map((x) => +x.approved + +x.pending + +x.rejected));
+  const pie = [
+    { label: "Pending", value: n(c.pending), color: "#f59e0b" }, { label: "In Progress", value: n(c.inprogress), color: "#0ea5e9" },
+    { label: "Cleared", value: n(c.cleared), color: "#10b981" }, { label: "Rejected", value: n(c.rejected), color: "#ef4444" }];
+  const rows = d.byDept.map((x) => ({ name: x.name, approved: n(x.approved), pending: n(x.pending), rejected: n(x.rejected) }));
   return (
     <div className="space-y-6">
       <h1 className="text-2xl font-bold">Welcome, {user.full_name}</h1>
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-5">
-        {cards.map(([label, n, b]) => (
+        {cards.map(([label, v, b]) => (
           <div key={label} className={`rounded-lg border-l-4 bg-white p-4 shadow-sm ${b}`}>
-            <p className="text-sm text-slate-500">{label}</p><p className="text-3xl font-bold">{n || 0}</p>
+            <p className="text-sm text-slate-500">{label}</p><p className="text-3xl font-bold">{v || 0}</p>
           </div>))}
       </div>
       <Card title={user.role === "student" ? "Your clearance progress" : "Overall approval progress"}>
         <Bar value={d.progress} /><p className="mt-2 text-sm text-slate-600">{d.progress}% of department sign-offs approved</p>
       </Card>
-      <Card title="Sign-offs by department">
-        <div className="space-y-3">
-          {d.byDept.map((x) => (
-            <div key={x.name} className="grid grid-cols-[110px_1fr] items-center gap-3 text-sm">
-              <span>{x.name}</span>
-              <div className="flex h-5 overflow-hidden rounded bg-slate-100">
-                <div className="bg-emerald-500" style={{ width: `${(x.approved / max) * 100}%` }} title={`Approved ${x.approved}`} />
-                <div className="bg-amber-400" style={{ width: `${(x.pending / max) * 100}%` }} title={`Pending ${x.pending}`} />
-                <div className="bg-red-500" style={{ width: `${(x.rejected / max) * 100}%` }} title={`Rejected ${x.rejected}`} />
-              </div>
-            </div>))}
-        </div>
-        <p className="mt-3 text-xs text-slate-500">Green approved, yellow pending, red rejected.</p>
-      </Card>
+      <div className="grid gap-6 lg:grid-cols-2">
+        <Card title="Requests by status"><Donut data={pie} /></Card>
+        <Card title="Sign-offs by department"><BarChart rows={rows} /></Card>
+      </div>
       <Card title="Recent requests">
         <Table head={["ID", "Student", "Term", "Status", "Submitted"]}>
           {d.recent.map((r) => (

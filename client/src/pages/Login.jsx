@@ -7,12 +7,18 @@ export default function Login({ onLogin }) {
   const [f, setF] = useState({ full_name: "", student_no: "", email: "", password: "" });
   const [msg, setMsg] = useState("");
   const set = (e) => setF({ ...f, [e.target.name]: e.target.value });
+    const [taken, setTaken] = useState(false);
+  async function checkStudent() {
+    const v = f.student_no.trim();
+    if (!v) return setTaken(false);
+    try { const { data } = await api.get("/auth/check-student", { params: { student_no: v } }); setTaken(data.taken); } catch {}
+  }
 
   async function submit(e) {
     e.preventDefault(); setMsg("");
     try {
       if (mode === "register") {
-        await api.post("/auth/register", f);
+        await api.post("/auth/register", { ...f, student_no: f.student_no.trim() });
         setMode("login"); setMsg("Account created. You can log in now.");
       } else {
         const { data } = await api.post("/auth/login", { email: f.email, password: f.password });
@@ -30,12 +36,15 @@ export default function Login({ onLogin }) {
         <p className="text-slate-600">{mode === "login" ? "Log in to track your clearance." : "Create a student account."}</p>
         {mode === "register" && <>
           <input name="full_name" placeholder="Full name" value={f.full_name} onChange={set} className={`w-full ${input}`} />
-          <input name="student_no" placeholder="Student number" value={f.student_no} onChange={set} className={`w-full ${input}`} />
+          <input name="student_no" placeholder="Student number" value={f.student_no}
+            onChange={(e) => { set(e); setTaken(false); }} onBlur={checkStudent} className={`w-full ${input}`} />
+          {taken && <p className="-mt-2 text-sm text-red-600">This student number is already taken.</p>}
         </>}
         <input name="email" type="email" placeholder="Email" value={f.email} onChange={set} className={`w-full ${input}`} required />
         <input name="password" type="password" placeholder="Password" value={f.password} onChange={set} className={`w-full ${input}`} required />
         {msg && <p className="text-sm text-red-600">{msg}</p>}
         <button className="w-full rounded bg-teal-700 p-3 font-semibold text-white hover:bg-teal-800">{mode === "login" ? "Log in" : "Create account"}</button>
+        <button disabled={taken} className="... disabled:opacity-50"></button>
         <button type="button" onClick={() => { setMode(mode === "login" ? "register" : "login"); setMsg(""); }} className="w-full text-sm text-teal-700">
           {mode === "login" ? "New student? Create an account" : "Already registered? Log in"}
         </button>
