@@ -27,10 +27,13 @@ export default function Login({ onLogin }) {
     } catch (err) { setMsg(errMsg(err, "Something went wrong.")); }
   }
   return (
-    <div className="grid min-h-screen place-items-center bg-[#0d3b3f] p-4">
+    <div
+        className="grid min-h-screen place-items-center bg-cover bg-center p-4"
+        style={{ backgroundImage: "linear-gradient(rgba(220,90,90,0.5), rgba(220,90,90,0.5)), url('/bg.png')" }}
+      >
       <form onSubmit={submit} className="w-full max-w-md space-y-4 rounded-lg bg-white p-8 shadow-lg">
         <div className="flex items-center gap-3">
-          <div className="grid h-10 w-10 place-items-center rounded-lg bg-amber-400 text-xl font-bold text-[#0d3b3f]">C</div>
+          <img src="/logo.png" alt="Logo" className="h-10 w-10 rounded-lg object-contain" />
           <h1 className="text-2xl font-bold text-[#0d3b3f]">ClearPath</h1>
         </div>
         <p className="text-slate-600">{mode === "login" ? "Log in to track your clearance." : "Create a student account."}</p>
@@ -43,9 +46,9 @@ export default function Login({ onLogin }) {
         <input name="email" type="email" placeholder="Email" value={f.email} onChange={set} className={`w-full ${input}`} required />
         <input name="password" type="password" placeholder="Password" value={f.password} onChange={set} className={`w-full ${input}`} required />
         {msg && <p className="text-sm text-red-600">{msg}</p>}
-        <button className="w-full rounded bg-teal-700 p-3 font-semibold text-white hover:bg-teal-800">{mode === "login" ? "Log in" : "Create account"}</button>
+        <button className="w-full rounded bg-red-700 p-3 font-semibold text-white hover:bg-red-800">{mode === "login" ? "Log in" : "Create account"}</button>
         <button disabled={taken} className="... disabled:opacity-50"></button>
-        <button type="button" onClick={() => { setMode(mode === "login" ? "register" : "login"); setMsg(""); }} className="w-full text-sm text-teal-700">
+        <button type="button" onClick={() => { setMode(mode === "login" ? "register" : "login"); setMsg(""); }} className="w-full text-sm text-red-700">
           {mode === "login" ? "New student? Create an account" : "Already registered? Log in"}
         </button>
       </form>

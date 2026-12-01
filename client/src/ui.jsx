@@ -11,7 +11,7 @@ export const Card = ({ title, children, className = "" }) => (
 );
 export const Bar = ({ value }) => (
   <div className="h-3 w-full overflow-hidden rounded-full bg-slate-200">
-    <div className="h-full rounded-full bg-teal-600 transition-all" style={{ width: `${value}%` }} />
+    <div className="h-full rounded-full bg-red-600 transition-all" style={{ width: `${value}%` }} />
   </div>
 );
 export const Table = ({ head, children }) => (
@@ -19,7 +19,7 @@ export const Table = ({ head, children }) => (
     <thead className="bg-slate-100"><tr>{head.map((h) => <th key={h} className="p-3 font-semibold">{h}</th>)}</tr></thead>
     <tbody>{children}</tbody></table></div>
 );
-export const input = "rounded border border-slate-300 p-2.5 focus:border-teal-600 focus:outline-none";
+export const input = "rounded border border-slate-300 p-2.5 focus:border-red-600 focus:outline-none";
 export const fmt = (d) => new Date(d).toLocaleString();
 
 export function Donut({ data }) {

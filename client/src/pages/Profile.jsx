@@ -46,7 +46,7 @@ export default function Profile() {
               <select name="year_level" value={p.year_level || ""} onChange={set} className={`w-full ${input}`}>
                 <option value="">Select</option>{["1st Year", "2nd Year", "3rd Year", "4th Year", "5th Year"].map((y) => <option key={y}>{y}</option>)}
               </select></label></>}
-          <button className="rounded bg-teal-700 p-3 text-white hover:bg-teal-800 md:col-span-2">Save changes</button>
+          <button className="rounded bg-red-700 p-3 text-white hover:bg-red-800 md:col-span-2">Save changes</button>
           <div className="md:col-span-2"><Note m={msg} /></div>
         </form>
       </Card>

@@ -132,7 +132,7 @@ export default function Requests({ user }) {
                 <input type="checkbox" checked={form.agreed} onChange={(e) => setForm({ ...form, agreed: e.target.checked })} className="mt-1" />
                 <span><b>Terms and conditions:</b> I can edit or cancel this request within 3 days of submitting it, and only while no department has reviewed it. After that, the request is locked. Each department must approve before I am cleared.</span>
               </label>)}
-            <button className="rounded bg-teal-700 p-3 text-white hover:bg-teal-800">{editId ? "Save changes" : "Submit request"}</button>
+            <button className="rounded bg-red-700 p-3 text-white hover:bg-red-800">{editId ? "Save changes" : "Submit request"}</button>
             {editId && <button type="button" onClick={() => { setEditId(null); setForm(empty); }} className="rounded bg-slate-500 p-3 text-white">Cancel edit</button>}
           </form>
         </Card>)}
@@ -159,7 +159,7 @@ export default function Requests({ user }) {
               <td className="w-36 p-3"><Bar value={Math.round((r.approved / r.total) * 100)} /><span className="text-xs">{r.approved}/{r.total}</span></td>
               <td className="p-3"><Badge s={r.status} /></td>
               <td className="p-3"><div className="flex gap-2">
-                <button onClick={() => open(r.id)} className="rounded bg-teal-700 px-3 py-1.5 text-white hover:bg-teal-800">View</button>
+                <button onClick={() => open(r.id)} className="rounded bg-red-700 px-3 py-1.5 text-white hover:bg-red-800">View</button>
                 {isStudent && !!r.editable && <>
                   <button onClick={() => { setEditId(r.id); setForm({ ...empty, purpose: r.purpose, school_year: r.school_year, semester: r.semester }); window.scrollTo(0, 0); }} className="rounded bg-amber-500 px-3 py-1.5 text-white hover:bg-amber-600">Edit</button>
                   <button onClick={() => cancel(r.id)} className="rounded bg-red-500 px-3 py-1.5 text-white hover:bg-red-600">Cancel</button></>}

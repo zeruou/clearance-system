@@ -24,7 +24,7 @@ export default function Reports() {
           <Select value={f.semester} onChange={set("semester")} all="All semesters" options={SEMESTERS} />
           <Select value={f.course} onChange={set("course")} all="All courses" options={opts.courses} />
           <Select value={f.year_level} onChange={set("year_level")} all="All year levels" options={YEAR_LEVELS} />
-          <button onClick={() => window.print()} className="rounded bg-teal-700 px-4 text-white">Print</button>
+          <button onClick={() => window.print()} className="rounded bg-red-700 px-4 text-white">Print</button>
         </div>
       </div>
             <div className="grid gap-6 lg:grid-cols-2">

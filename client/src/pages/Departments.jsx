@@ -27,7 +27,7 @@ export default function Departments() {
       <Card title={editId ? "Edit department" : "Add department"}>
         <form onSubmit={save} className="flex flex-wrap gap-3">
           <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Department name" required className={`min-w-64 flex-1 ${input}`} />
-          <button className="rounded bg-teal-700 px-5 text-white">{editId ? "Update" : "Add"}</button>
+          <button className="rounded bg-red-700 px-5 text-white">{editId ? "Update" : "Add"}</button>
           {editId && <button type="button" onClick={() => { setEditId(null); setName(""); }} className="rounded bg-slate-500 px-5 text-white">Cancel</button>}
         </form>
         {msg && <p className="mt-2 text-red-600">{msg}</p>}
