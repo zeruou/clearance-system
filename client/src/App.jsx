@@ -76,7 +76,7 @@ export default function App() {
       <aside className="bg-[#991b1b] p-5 text-white md:w-60 md:shrink-0">
         <div className="mb-8 flex items-center gap-3">
           <img src="/logo.png" alt="Logo" className="h-10 w-10 rounded-lg object-contain" />
-          <span className="text-xl font-bold">ClearPath</span>
+          <span className="text-xl font-bold">TUPass</span>
         </div>
         <nav className="flex gap-2 md:flex-col">
           {MODULES[user.role].map(([k, label]) => (

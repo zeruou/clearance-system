@@ -34,7 +34,7 @@ export default function Login({ onLogin }) {
       <form onSubmit={submit} className="w-full max-w-md space-y-4 rounded-lg bg-white p-8 shadow-lg">
         <div className="flex items-center gap-3">
           <img src="/logo.png" alt="Logo" className="h-10 w-10 rounded-lg object-contain" />
-          <h1 className="text-2xl font-bold text-[#0d3b3f]">ClearPath</h1>
+          <h1 className="text-2xl font-bold text-[#0d3b3f]">TUPass</h1>
         </div>
         <p className="text-slate-600">{mode === "login" ? "Log in to track your clearance." : "Create a student account."}</p>
         {mode === "register" && <>
