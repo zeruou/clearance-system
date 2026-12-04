@@ -228,11 +228,18 @@ r.get("/dashboard", async (req, res) => {
             SUM(status='Cleared') cleared, SUM(status='Rejected') rejected
      FROM clearance_requests ${stu ? "WHERE student_id=?" : ""}`, stu ? [req.user.id] : []);
   const [byDept] = await db.execute(
-    `SELECT d.name, COALESCE(SUM(ci.status='Pending'),0) pending, COALESCE(SUM(ci.status='Approved'),0) approved, COALESCE(SUM(ci.status='Rejected'),0) rejected
-     FROM departments d LEFT JOIN clearance_items ci ON ci.department_id=d.id
-       ${stu ? "AND ci.request_id IN (SELECT id FROM clearance_requests WHERE student_id=?)" : ""}
-     LEFT JOIN clearance_requests cr ON cr.id=ci.request_id AND cr.status<>'Cancelled'
-     GROUP BY d.id ORDER BY d.name`, stu ? [req.user.id] : []);
+    `SELECT d.name,
+            COALESCE(SUM(x.status='Pending'),0)  AS pending,
+            COALESCE(SUM(x.status='Approved'),0) AS approved,
+            COALESCE(SUM(x.status='Rejected'),0) AS rejected
+     FROM departments d
+     LEFT JOIN (
+       SELECT ci.department_id, ci.status
+       FROM clearance_items ci
+       JOIN clearance_requests cr ON cr.id=ci.request_id
+       WHERE cr.status<>'Cancelled' ${stu ? "AND cr.student_id=?" : ""}
+     ) x ON x.department_id=d.id
+     GROUP BY d.id, d.name ORDER BY d.name`, stu ? [req.user.id] : []);
   const [recent] = await db.execute(
     `SELECT cr.id, u.full_name, cr.school_year, cr.semester, cr.status, cr.created_at
      FROM clearance_requests cr JOIN users u ON u.id=cr.student_id
@@ -250,15 +257,25 @@ r.get("/reports", role("admin", "officer"), async (req, res) => {
       if (course) { f += " AND cr.student_id IN (SELECT id FROM users WHERE course=?)"; p.push(course); }
       if (year_level) { f += " AND cr.student_id IN (SELECT id FROM users WHERE year_level=?)"; p.push(year_level); }
   const [byDept] = await db.execute(
-    `SELECT d.name AS department, COUNT(ci.id) total, SUM(ci.status='Approved') approved, SUM(ci.status='Pending') pending,
-            SUM(ci.status='Rejected') rejected, ROUND(AVG(TIMESTAMPDIFF(HOUR,cr.created_at,ci.reviewed_at)),1) avg_hours
+    `SELECT d.name AS department, COUNT(x.id) AS total,
+            COALESCE(SUM(x.status='Approved'),0) AS approved,
+            COALESCE(SUM(x.status='Pending'),0)  AS pending,
+            COALESCE(SUM(x.status='Rejected'),0) AS rejected,
+            ROUND(AVG(TIMESTAMPDIFF(HOUR,x.created_at,x.reviewed_at)),1) AS avg_hours
      FROM departments d
-     LEFT JOIN clearance_items ci ON ci.department_id=d.id
-     LEFT JOIN clearance_requests cr ON cr.id=ci.request_id AND cr.status<>'Cancelled' ${f}
-     GROUP BY d.id ORDER BY d.name`, p);
+     LEFT JOIN (
+       SELECT ci.id, ci.department_id, ci.status, ci.reviewed_at, cr.created_at
+       FROM clearance_items ci
+       JOIN clearance_requests cr ON cr.id=ci.request_id AND cr.status<>'Cancelled' ${f}
+     ) x ON x.department_id=d.id
+     GROUP BY d.id, d.name ORDER BY d.name`, p);
   const [students] = await db.execute(
-    `SELECT u.student_no, u.full_name, cr.school_year, cr.semester, cr.status, SUM(ci.status='Approved') approved, COUNT(ci.id) total
-     FROM clearance_requests cr JOIN users u ON u.id=cr.student_id JOIN clearance_items ci ON ci.request_id=cr.id
+    `SELECT u.student_no, u.full_name, cr.school_year, cr.semester, cr.status, SUM(x.status='Approved') AS approved, COUNT(x.id) AS total
+     FROM clearance_requests cr JOIN users u ON u.id=cr.student_id JOIN (
+       SELECT ci.request_id, ci.status
+       FROM clearance_items ci
+       JOIN clearance_requests cr ON cr.id=ci.request_id AND cr.status<>'Cancelled' ${f}
+     ) x ON x.request_id=cr.id
      WHERE 1=1 ${f} GROUP BY cr.id, u.id ORDER BY u.full_name`, p);
   res.json({ byDept, students });
 });
